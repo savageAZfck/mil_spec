@@ -34,7 +34,7 @@ We claim the ANE is, in fact, a programmable device, and that the path to progra
 1. **The machine can be read.** Private frameworks ship inside the dyld shared cache; a sufficiently careful static dissector can carve them back into binaries, disassemble them, and answer questions like *which check fires this error* with an address and an instruction listing, not a guess (§2).
 2. **The frontend can be probed.** `ANECCompile` accepts minimal MIL programs and reports structured diagnostics; a disciplined minimal-program probe matrix yields an empirical spec — grammar rules, op legality per architecture, state contracts, error taxonomy — that is precise enough to emit against (§3).
 3. **The backend can be written.** HWX Mach-O binaries can be emitted natively in Rust with zero Apple codegen, byte-identical to `ANECCompile` on a tested corpus, and executed via e5rt with explicitly managed `IOSurface` residency — including mutable weight surfaces that make on-chip training possible (§5).
-4. **Placement can be predicted and then bypassed.** A static linter encodes the scheduler's observed rules with stated reasons; where the scheduler's answer is "CPU" for everything (measured repeatedly, §8.3), the direct HWX path removes the scheduler from the loop entirely.
+4. **Placement can be predicted and then bypassed.** A static linter encodes the scheduler's observed rules with stated reasons; where the scheduler's answer is "CPU" for everything (measured repeatedly, §9.3), the direct HWX path removes the scheduler from the loop entirely.
 
 The two halves are one toolchain: **haruspex** (dissection, evidence-carrying reads) and **mil_spec** (emission, execution, verification), glued by `milc`, an eleven-crate Rust workspace with no Python and no `protoc` anywhere in the build.
 
@@ -88,13 +88,13 @@ Compiling a spec is the easy half; *computing* with it on owned terms is the oth
 
 ### 5.1 The HWX emitter (`hwx.rs`, 8,959 lines)
 
-A native emitter for precompiled ANE Mach-O binaries — the HWX format — in pure Rust with **zero Apple codegen**: it does not invoke `ANECCompile`, it produces the same artifact class directly, and is **verified byte-identical to `ANECCompile` output on a corpus of 69 mixed-shape convolution chains**, with **0 ULP** divergence across 10 core op families on hardware. Coverage spans the skeleton table real transformer graphs need: matmul N ∈ {16, 32, 64, 128, 256}, conv C ∈ {16, 32, 64, 128}, `attn_v` at (64|256|1024 × 32|64|128), parametric `avw` matvec, elementwise chains, softmax. The emitter ships with its own decompiler (`milc ane decode`): HWX Mach-O → MIL text + weights, so binaries round-trip through the IR. Template regimes matter and are measured, not guessed: the conv1x1 dynamic template rejects Cin < 32 (`"conv1x1 dyn: (Cin=20,Cout=87) below the C>=32 template regimes"` — the exact diagnostic that forced K-padding in a consumer project, §8.3).
+A native emitter for precompiled ANE Mach-O binaries — the HWX format — in pure Rust with **zero Apple codegen**: it does not invoke `ANECCompile`, it produces the same artifact class directly, and is **verified byte-identical to `ANECCompile` output on a corpus of 69 mixed-shape convolution chains**, with **0 ULP** divergence across 10 core op families on hardware. Coverage spans the skeleton table real transformer graphs need: matmul N ∈ {16, 32, 64, 128, 256}, conv C ∈ {16, 32, 64, 128}, `attn_v` at (64|256|1024 × 32|64|128), parametric `avw` matvec, elementwise chains, softmax. The emitter ships with its own decompiler (`milc ane decode`): HWX Mach-O → MIL text + weights, so binaries round-trip through the IR. Template regimes matter and are measured, not guessed: the conv1x1 dynamic template rejects Cin < 32 (`"conv1x1 dyn: (Cin=20,Cout=87) below the C>=32 template regimes"` — the exact diagnostic that forced K-padding in a consumer project, §9.3).
 
 ### 5.2 The graph compiler (`graph.rs`, `shard.rs`, `espresso.rs`, `e5rt.rs`)
 
 `compile_graph` parses `.mil`, resolves shapes, and lowers a multi-op DAG to executable ANE programs: currency-aware layout adaptation (Contig ↔ Strided adapters inserted where producer/consumer layouts disagree), compile-time dequant folding (`Q8_0`, `Q4_0`, `palette4` encodings folded into the graph rather than executed as ops), op fusion, and residency management through `SharedSurface` + MRU paging over persistent `IOSurface` buffers. A serialized plan cache keyed by MIL fingerprint skips re-emit (per-node Mach-O is deterministic). Execution paths: direct Espresso (`_ANEClient`/`IOSurface`), e5rt, and in-process `CoreML.framework` inference — selected per program, invocable from Rust with explicit inputs and raw fp16 outputs, no subprocess.
 
-Tensor buffers follow the HWX surface layout: channel-planar (`TensorDesc` with 64-byte planes), addressed through `desc.offset(batch, depth, channel, height, width)`. Getting this layout wrong is silent corruption; getting it right is verified by numeric comparison against host references in the conformance battery — a mistake class the project has hit, diagnosed, and now tests for permanently (§8.3).
+Tensor buffers follow the HWX surface layout: channel-planar (`TensorDesc` with 64-byte planes), addressed through `desc.offset(batch, depth, channel, height, width)`. Getting this layout wrong is silent corruption; getting it right is verified by numeric comparison against host references in the conformance battery — a mistake class the project has hit, diagnosed, and now tests for permanently (§9.3).
 
 ### 5.3 On-chip training — the part Apple says is impossible
 
@@ -115,9 +115,9 @@ Verified on hardware (`graph::tests::ane_onchip_backprop_training_exec`): a 2-la
 
 ### 6.1 Front ends (get graphs in)
 
-- **`mil_convert`** — safetensors → `.mlpackage` in pure Rust: the `coremltools.convert` replacement. `config.json` → `ModelConfig` (Qwen2/Qwen3/Llama-class decoders), safetensors shards → indexed tensors, `builder::build` emits the whole decoder as one fat single-graph MIL program. Sharding (`--shard N`) splits stateful layers + vocab-sliced heads into the bundle layout the ANE plan builder accepts (monolithic >~3.2k ops fails −14, §8.2).
+- **`mil_convert`** — safetensors → `.mlpackage` in pure Rust: the `coremltools.convert` replacement. `config.json` → `ModelConfig` (Qwen2/Qwen3/Llama-class decoders), safetensors shards → indexed tensors, `builder::build` emits the whole decoder as one fat single-graph MIL program. Sharding (`--shard N`) splits stateful layers + vocab-sliced heads into the bundle layout the ANE plan builder accepts (monolithic >~3.2k ops fails −14, §7.2).
 - **`mil_onnx`** — ONNX → MIL in pure Rust: a hand-rolled proto2 wire decoder (no `prost`, no generated code), static shape inference, large initializers streamed through `weight.bin` v2, plus sklearn-style classical-ML JSON conversion (tree ensembles) — the `coremltools.convert(onnx)` and sklearn-converter replacements.
-- **Text IR** (`mil_spec::ir`) — the §3 dialect, validated before emission; used directly by the HWX graphs in §8.3.
+- **Text IR** (`mil_spec::ir`) — the §3 dialect, validated before emission; used directly by the HWX graphs in §9.3.
 
 ### 6.2 Back ends (get graphs onto silicon)
 
@@ -130,7 +130,7 @@ Verified on hardware (`graph::tests::ane_onchip_backprop_training_exec`): a 2-la
 - **`mil_lint`** — static ANE-placement analysis: per-op verdicts *before* compile, each with a stated reason, encoding measured CoreML/ANE behavior (fp16 4D conv is the ANE's native habitat; dynamic shapes, strings, and control flow fall back). It also flags the class of fault that costs real time: a str const sitting between ANE ops forcing two off-ANE transfers per call (surfaced as an `error` while its sibling warnings — fp32 elementwise, dispatch boundaries — stay advisory).
 - **`mil_passes`** — deterministic optimization passes (const deduplication, shape-vector sharing): typed builders emit correct-but-verbose graphs (every conv1x1 writes five fresh const ops), and dispatch count is the metric that decides ANE residency, so passes report exactly what they changed and never alter semantics.
 - **`mil_verify`** — decode `.mlmodel` back to a protobuf tree with no schema dependency beyond the writer's field numbers, preserving unknown fields so coremltools-written specs inspect identically; field-by-field diff with paths (`/description/output[0]`) turns "coremlc rejects this" into a diffable question.
-- **`milc plan`** — the measured compute plan (`MLComputePlan`): per-op device, supported units, and cost, under requested unit sets. This is the instrument that produced §8.3's placement data.
+- **`milc plan`** — the measured compute plan (`MLComputePlan`): per-op device, supported units, and cost, under requested unit sets. This is the instrument that produced §9.3's placement data.
 - **`milc attest`** — provenance verification over embedded source maps.
 
 ### 6.4 Machines: non-neural programs on the Neural Engine
@@ -160,32 +160,51 @@ The ANE plan-builder has a hard ceiling, established by bisection: monolithic pr
 
 The first resident decode produced garbage while the same source ran clean on CPU. A differential probe bisected it to one op: `silu` on 3072-wide tensors. The shared lowerer emits `sigmoid`/`silu` on >1024-element tensors as a clamped degree-13 Horner polynomial whose last two coefficients (~10⁻⁸, ~10⁻¹⁰) exist only to cancel lower terms at the clamp boundary; in fp16 they quantize differently, the cancellation breaks, and σ(6) evaluates to **−8.83** instead of 0.994 — `silu(9.94)` returns **−87.8** where CPU gives 9.94. The fix is instructive: `shardize` now detects the polynomial chain and collapses it to a real `sigmoid` op, which the e5 compiler accepts at these widths (verified max|Δ| 0.017 on a 3072-wide layer). This is the class of bug that exists only at the hardware boundary — invisible to the IR, invisible to CPU, fatal on the engine — and the methodology (differential probe → single-op bisection → hardware-accepted substitute) is the reusable asset.
 
-## 8. Case study: ANASTASIS on this stack
+## 8. Bad Apple: the organism that consumes the stack
+
+The toolchain's largest consumer is Bad Apple, a sovereign personal-AGI organism for Apple Silicon built around a dual-brain design: a main brain (Qwen3-8B, 4-bit, MLX) on the GPU and a second brain on the Neural Engine, with senses (screen narration, ASR), memory (embeddings/RAG), and a hash-chained ledger verifiable without trusting the organism's own claims. Its ANE surface is extensive — roughly ten thousand lines across the Rust bridge core, four Swift organs, and three generations of the converter — and it exercises every claim this paper makes, in production shape rather than benchmark shape.
+
+**The substrate.** The second brain is a Qwen3-4B converted to **36 independently compiled stateful FP16 layer shards**: each layer keeps its KV cache as opaque `MLState` so no host/ANE KV data moves per token, layer outputs pass zero-copy from shard to shard, the embedding table is a single memory-mapped FP16 tensor, and the vocabulary head is split across four contiguous INT8 LM-head shards. Every artifact is recorded in `conversion_manifest.json`; the Swift runtime selects the sharded path automatically when the manifest is passed as `BADAPPLE_ANE_MODEL`. Measured on the 36-shard substrate: **5.7 tokens/second** for the FP16 4B (the int8 configuration runs ~7–10 tok/s at under 1% CPU with 100% of runtime ops preferring the ANE) — deliberately not chasing the main brain's 15–20+ tok/s on GPU, because the ANE brain's job is not speed but *presence*: background cognition on silicon the GPU workload cannot starve.
+
+**The bridge ABI.** `ane_core.rs` (1,529 lines) is the organism-side contract: it resolves the `bad_apple_ane_*` C exports by `dlopen` — create/destroy/predict/reset/prewarm, ANE-ratio and compute-units queries, selection-latency and artifact-ratio probes, shard probing, forward-hidden (single and multi), rewind, and position — so the implementation behind the ABI is interchangeable. Load order puts the environment override `BADAPPLE_ANE_BRIDGE` first: pointing it at `libBadAppleANEBridge` (`mil_ane_bridge`, §6.2) swaps the whole ANE brain onto the sovereign mil_infer/e5rt path with the CoreML bridge kept as an untouched fallback. The same binary thus runs on Apple's stack or this one, selected by a path — the practical meaning of "sovereign backend."
+
+**Four organs, one chip.** The Swift layer (`BadAppleANE*.swift`, ~1,700 lines) instantiates four independent ANE residents, each with its own bridge handle and artifact:
+
+- **Brain** — the second brain above: slow (~4–5 tok/s FP16), nearly free in power and CPU, taking background work while the GPU brain stays on the conversation.
+- **Sentinel** — a watchdog model that vets proposed tool calls on dedicated silicon. The property that matters is structural: it cannot be starved, because a watchdog sharing the GPU can be DoS'd by the very workload it watches.
+- **Drafter** — cross-silicon speculative decoding: the Qwen3-0.6B artifact on the ANE proposes draft tokens; the GPU model verifies *k* proposals in a single forward pass and commits only the longest matching prefix. Draft residency in the ANE driver's own region is the point.
+- **Council** — a panel of persona judges, each an actual model pass on the Neural Engine, deliberating above a deterministic fourteen-seat feature pre-filter.
+
+**Conversion pipeline.** `badapple-aneconvert` (3,286 lines current generation; 1,841-line v0.6.0 and 2,238-line legacy variants retained) turns HuggingFace checkpoints into the 36-shard substrate — GGUF/safetensors in, stateful shards + vocab-split INT8 heads + manifest out (~1.5 GiB for the Qwen3-4B configuration). `badapple-ane-rank` (78 lines) runs weight-carrying ANE ranks for mesh-brain pipeline parallelism across machines.
+
+**Probing and perf discipline.** The organism ships its own measurement culture: `ane_probe`, `ane_gen`, `ane_route_probe`, `ane_vstep_probe`, and `ane_audit` examples; Swift `ane_layer_probe`/`ane_conform` tools; and a 452-line `ane_brain_perf` harness that benchmarks the substrate in-process. The honesty record is part of the suite: `docs/ANE_OFFLOAD_ATTEMPT.md` documents a *failed* offload (a bge-small embedding model whose `coremltools` torch frontend cannot lower `transformers`' dynamic-shape masking ops — `new_ones`, data-dependent shapes under both `sdpa` and `eager`), and the explicit decision *not* to chase main-brain-on-ANE because 4-bit/palettized LLMs frequently fail ANE operator specialization and fall back anyway. Negative results are committed alongside positive ones; that is what makes the positive numbers believable.
+
+## 9. Case study: ANASTASIS on this stack
 
 The ANASTASIS molecular-dynamics system (companion whitepaper) consumes `mil_infer`'s graph/HWX path directly for its silicon execution, and the integration surfaced — and now permanently tests — three platform facts:
 
-### 8.1 HWX template regimes are shape laws
+### 9.1 HWX template regimes are shape laws
 
 `compile_graph` lowering of a vector×matrix matmul to the conv1x1 dynamic template rejects contraction dims below 32 (`Cin=20` fails; Cin=32 succeeds). The MD graphs pad contraction dims to the next multiple of 32 (atoms 20→32, terms 87→96) with zeros — semantics-free, template-satisfying.
 
-### 8.2 Surface layout is channel-planar
+### 9.2 Surface layout is channel-planar
 
 HWX tensor surfaces are channel-planar (64-byte planes); element addressing must go through `TensorDesc::offset` with the channel in the plane slot. An early consumer bug (reading outputs along the width axis) produced plausible-looking zeros — caught only by numeric comparison against the host reference, now a permanent harness check (bit-exact trajectory comparison).
 
-### 8.3 Placement: schedulers decline, construction decides
+### 9.3 Placement: schedulers decline, construction decides
 
 Measured with `milc plan` across the MD graph family: CoreML places **100% of ops on CPU** for the fp32 gather/scatter formulation at batch 1 and batch 256, for the dense fp32 incidence-matmul formulation at batch 1 and 256, and for a standalone 84M-MAC skinny fp16 matmul ([87×20]@[20×49152]); a balanced 512³ fp16 matmul places 100% on ANE. Placement is shape-gated, and MD shapes (K=20) never qualify. The shipped path therefore contains no scheduler at all: `compile_graph` emits HWX Mach-O and e5rt executes it on the Neural Engine by construction — 16 steps × 256 batch lanes bit-identical to the Coyote reference in 9.6 s, exactness preserved by split-chunk operand decomposition (fp16 chunks below the 2048 exact-integer ceiling, recombined in i64). The durable lesson: when a scheduler's answer is consistently "no," emitting the binary yourself is not a workaround — it is the programming model.
 
-## 9. Limitations
+## 10. Limitations
 
 - **Private API surface.** `ANEC*`, Espresso, and e5rt are undocumented; this toolchain is measured against macOS on M4/h16g-class hardware, and OS updates can break ABI assumptions. The probes, fuzzers, and conformance batteries (315 `#[test]` annotations across the mil_spec and haruspex workspaces) exist to detect that quickly.
 - **Op coverage is a subset.** The HWX emitter covers the transformer-LLM skeleton and the MD incidence forms, not arbitrary MIL; `Block::op` raw emission remains the escape hatch, and unsupported shapes fail at compile time with the template reason stated.
-- **The ANE is approximate where it is fp16.** Token parity, not bit-faithful logits, for float models (cosine ~0.99 divergence compounds through stateful decode); exactness claims in this toolchain are reserved for integer-valued graphs whose bounds are proven and asserted (§8.3).
+- **The ANE is approximate where it is fp16.** Token parity, not bit-faithful logits, for float models (cosine ~0.99 divergence compounds through stateful decode); exactness claims in this toolchain are reserved for integer-valued graphs whose bounds are proven and asserted (§9.3).
 - **Sharded bundles are fixed-`--seq`.** EnumeratedShapes reaches the ANE but fails `cpu+gpu`/`all` planning; ShapeRange plans on CPU only (measured ~19% slower than fixed on `all`). Apple’s own guidance warns range-flexible models may not use the Neural Engine.
 - **Training economics.** On-chip training is verified correct; large-curriculum parity is a compute-budget problem (layer-wise objectives are the designed path), not a correctness one.
 - **Self-verified.** All numbers are measured on the author’s hardware by the author. The conformance batteries, differential probes, and `oracle --resident` harnesses ship precisely so others can check.
 
-## 10. Methodology, distilled
+## 11. Methodology, distilled
 
 1. **Dissect first.** If a framework ships only inside a shared cache, carve it, index it, and read it — with offsets as evidence (haruspex).
 2. **Probe minimally.** One feature per program; structured diagnostics are information. Publish the resulting empirical spec (§3) so the next writer starts from measurements, not folklore.
@@ -194,11 +213,11 @@ Measured with `milc plan` across the MD graph family: CoreML places **100% of op
 5. **Differential-verify everything.** Every layer ships with a host reference and bit-exact (or stated-tolerance) comparison; every placement claim is a plan dump, every layout claim a numeric check, every compiler claim a byte comparison against the vendor's own output where available.
 6. **Record the negatives.** Template regimes, op ceilings, scheduler refusals, and fp16 cancellation bugs are documented with the exact diagnostics that revealed them — they are the spec, too.
 
-## 11. Availability
+## 12. Availability
 
 - **`mil_spec` workspace** (11 crates: `mil_spec`, `mil_compile`, `mil_convert`, `mil_infer`, `mil_lint`, `mil_machines`, `mil_onnx`, `mil_passes`, `mil_verify`, `mil_ane_bridge`, `milc`): `github.com/savageAZfck/mil_spec`, **MIT OR Apache-2.0**. Reproduce with `cargo build --release -p milc`, then `milc convert <model> -o out.mlpackage`, `milc lint`, `milc compile`, `milc ane run --emit-hwx`, `milc verify`. Empirical spec: `mil_spec/ANE_FRONTEND_SPEC.md`. Companion results paper: `mil_spec/ANE_WHITEPAPER.md`.
 - **`haruspex`**: `github.com/savageAZfck/haruspex`, **MIT OR Apache-2.0**. Mach-O inspection (`parse`/`strings`/`audit_file`/`diff`), dyld-cache carving (`SharedCache`), AArch64 analysis (`scan_xrefs`, `function_starts`, `export_trie`, `disasm_listing`); examples: `cache_probe`, `carve`, `hunt`, `xref`.
-- **Consumers:** `coyote-apple` (public, source-available proprietary) for the language-side passes (`rev_emit`, `enc_rev`, `certify`, `revscale`); ANASTASIS (public, source-available proprietary) for the direct-ANE MD execution of §8.3.
+- **Consumers:** `coyote-apple` (public, source-available proprietary) for the language-side passes (`rev_emit`, `enc_rev`, `certify`, `revscale`); ANASTASIS (public, source-available proprietary) for the direct-ANE MD execution of §9.3.
 
 ## References
 
@@ -207,7 +226,7 @@ Measured with `milc plan` across the MD graph family: CoreML places **100% of op
 3. Clark, A. "haruspex SPEC." `haruspex/SPEC.md`, 2026. (Mach-O guarantees, dyld-cache v0.2 contract, code-analysis v0.3.)
 4. Apple. *MLModel format* (protobuf schema, BSD-3) — `github.com/apple/coremltools`, `mlmodel/format`. The public schema this toolchain hand-encodes.
 5. Yao, A. C. "How to Generate and Exchange Secrets." *Proc. 27th IEEE FOCS*, 1986. (Garbled circuits; context for Bad Apple's encrypted organs.)
-6. Clark, A. "ANASTASIS: Bit-Exact Reversible Molecular Dynamics." Companion whitepaper, 2026. (§8.3's consumer system; scalar/tensor/encrypted strata.)
+6. Clark, A. "ANASTASIS: Bit-Exact Reversible Molecular Dynamics." Companion whitepaper, 2026. (§9.3's consumer system; scalar/tensor/encrypted strata.)
 
 ---
 
