@@ -671,7 +671,7 @@ fn main() {
                 avw.adopt_input(1, layer.kf[g].as_ptr()).unwrap();
                 avw.eval().unwrap();
                 // host mask + softmax over the score row (drops mkm/smc
-                // evals — two fewer XPC round trips per head). scores
+                // evals — two fewer DirectPath submissions per head). scores
                 // sit on the h-axis of the c=0 output plane.
                 let mut sc: Vec<f32> = {
                     let b = avw.output(0);

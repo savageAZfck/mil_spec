@@ -181,7 +181,16 @@ The rules above are executable, not just documented:
       milc ane lower model.mil -o model.ane.mil   # → this dialect
       milc ane compile model.ane.mil -o out/      # → *.macho, no CoreML
 
-## Execution (e5rt)
+## Execution (DirectPath and e5rt)
+
+For `EspressoProgram`, `eval`/`eval_proc`/`eval_inner` load the model through
+`_ANEModel`/`_ANEClient` over XPC, then submit each inference through the
+public IOKit/IOSurface DirectPath client in `mil_infer::ane_direct`:
+`IOServiceOpen("H1xANELoadBalancer", type=1)`, `DeviceOpen` selector 0
+(136 bytes), and `ProgramSendRequest` selector 2 (0xc50 bytes, 64-byte
+polled response). `_ANEClient` is used strictly for model loading on the
+normal eval path. The `ane_pipeline`/`e5rt` ranknode routing still uses the
+e5rt path below.
 
 `mil_infer::e5rt` executes compiled programs on the ANE via
 `Espresso.framework`'s `e5rt_*` C API — `dlopen`+`dlsym` only, no
@@ -256,7 +265,7 @@ and staged call probes on the h16g M4:
 Working today:
 
 - `EspressoProgram::bench(proc, steps)` — submit→complete latency over
-  the XPC round trip. On self-emitted HWX (c64k1, 1 op): **min 44.8µs /
+  the DirectPath submission/wait. On self-emitted HWX (c64k1, 1 op): **min 44.8µs /
   mean 71.5µs / p99 140µs**, ~0.46 GB/s effective I/O.
   `ane_perf_probe --bench N <hwx>`.
 - **Session telemetry** (`sessionHintWithModel:hint:options:report:error:`

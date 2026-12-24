@@ -1,5 +1,5 @@
-//! `chain_exec` — exec an ANEC conv-chain Mach-O through the espresso
-//! `_ANEClient` path, then (optionally) with mutated descriptor ids.
+//! `chain_exec` — exec an ANEC conv-chain Mach-O through the
+//! EspressoProgram DirectPath path, then (optionally) with mutated descriptor ids.
 //!
 //!   chain_exec <macho> <cin> <cout> <mutate>
 //!

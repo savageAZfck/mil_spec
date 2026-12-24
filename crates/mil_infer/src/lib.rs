@@ -34,14 +34,21 @@ pub mod anec;
 pub use anec::{Anec, AnecError, Verdict, ARCHES};
 
 /// Direct execution on the ANE via Espresso's `e5rt_*` C API —
-/// compile once, eval many, no entitlement required.
+/// compile once, eval many, no entitlement required. Still used by
+/// `ane_pipeline`/ranknode routing; `EspressoProgram` uses [`ane_direct`].
 pub mod e5rt;
 
 /// Precompiled-package execution through `aned`'s deployment path:
-/// `_ANEModel` on an Espresso package directory + `_ANEClient`
-/// `loadModel`/`evaluateRealTimeWithModel` over IOSurface buffers.
-/// This is the path that runs our own `anec`-compiled ANE Mach-O.
+/// `_ANEModel` / `_ANEClient` load the model over XPC; the normal eval
+/// path (`EspressoProgram::eval_inner`) submits each inference through
+/// the public IOKit/IOSurface DirectPath client in [`ane_direct`]
+/// (`H1xANELoadBalancer`, `IOServiceOpen(type=1)`). `ane_pipeline`/`e5rt`
+/// ranknode routing still uses the prior path. This is the path that
+/// runs our own `anec`-compiled ANE Mach-O.
 pub mod espresso;
+/// Public IOKit/IOSurface DirectPath client for `H1xANELoadBalancer`:
+/// `DeviceOpen` selector 0 (136 bytes) and `ProgramSendRequest` selector 2
+/// (0xc50 bytes, 64-byte response).
 pub mod ane_direct;
 pub use espresso::EspressoProgram;
 

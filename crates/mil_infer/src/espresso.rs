@@ -1,5 +1,6 @@
 //! `espresso` — execute precompiled ANE programs through `aned`'s
-//! deployment path (`_ANEModel` / `_ANEClient` over XPC).
+//! deployment path (`_ANEModel` / `_ANEClient` over XPC) and direct
+//! kernel submission.
 //!
 //! This is the loader the OS itself uses for the `.hwx` programs baked
 //! into frameworks: a directory holding
@@ -13,10 +14,14 @@
 //! ```
 //!
 //! `_ANEModel modelAtURL:` opens the directory, `aned` takes the
-//! precompiled path (`isPreCompiledModel=1`), and evaluation goes
-//! through `_ANERequest` objects carrying `_ANEIOSurfaceObject`
-//! buffers. No MIL compile, no entitlement — `sharedConnection` is
-//! enough.
+//! precompiled path (`isPreCompiledModel=1`), and `_ANEClient` loads the
+//! model over XPC. On the normal eval path (`eval`, `eval_proc`,
+//! `eval_inner`), `_ANEClient` is not used for execution: `eval_inner`
+//! submits through the public IOKit/IOSurface DirectPath client in
+//! [`crate::ane_direct`] (`H1xANELoadBalancer`, `IOServiceOpen(type=1)`,
+//! `DeviceOpen` selector 0, `ProgramSendRequest` selector 2) over the
+//! program's `IOSurface` buffers. No MIL compile, no entitlement —
+//! `sharedConnection` is enough for model loading.
 //!
 //! ```text
 //! let m = EspressoProgram::load(dir, surface_bytes)?;
@@ -27,7 +32,9 @@
 //!
 //! Recovered empirically (see `examples/gate0.rs ownexec`): `aned`
 //! loads a self-compiled ANE Mach-O and reports its real IO geometry;
-//! `evaluateRealTimeWithModel:` then executes it on the engine.
+//! the DirectPath client then executes it on the engine. The diagnostic
+//! `eval_wb` / `bench_hints` probes keep using the legacy `_ANEClient`
+//! request API.
 
 use std::ffi::{c_char, c_void, CString};
 use std::path::Path;
@@ -985,8 +992,8 @@ impl EspressoProgram {
     }
 
     /// Submit→complete latency profile over `steps` evals of `proc`.
-    /// Wall-clock around the XPC round trip — the same end-to-end
-    /// number any external caller sees. `*_bps` figures come from the
+    /// Wall-clock around the DirectPath submission/wait — the same
+    /// end-to-end number any external caller sees. `*_bps` figures come from the
     /// bound surface extents, not counters.
     pub fn bench(&self, proc: u64, steps: u32) -> Result<BenchResult, EspError> {
         let mut us = Vec::with_capacity(steps as usize);

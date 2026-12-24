@@ -1,7 +1,7 @@
 //! `hwx_emit` — emit an ANE Mach-O without ANECompiler.framework and
 //! verify it two ways: byte-equality against the reference corpus
 //! (same inputs → same bytes) and live execution on the ANE through
-//! the espresso `_ANEClient` path.
+//! the EspressoProgram DirectPath path.
 //!
 //! Usage:
 //!   hwx_emit emit <op> <n> <out.macho>          emit image
