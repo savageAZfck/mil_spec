@@ -39,6 +39,7 @@ fn main() {
     let cc = CompileCfg {
         cache_dir: cache.clone(),
         force_recompile: true,
+        profiling: false,
     };
     match Program::compile_auto_cfg(&mil, DeviceMask::Ane, &cc) {
         Ok((_p, map)) => println!("compiled: {map:?}"),
