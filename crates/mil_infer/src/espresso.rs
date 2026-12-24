@@ -1627,11 +1627,10 @@ impl EspressoProgram {
     }
 
     fn eval_inner(&self, proc: u64) -> Result<(), EspError> {
-        let _ = proc;
         let ins: Vec<*mut c_void> = self.inputs.iter().map(|s| s.surf).collect();
         let outs: Vec<*mut c_void> = self.outputs.iter().map(|s| s.surf).collect();
         self.direct
-            .eval(self.program_handle, &ins, &outs)
+            .eval(self.program_handle, proc, &ins, &outs)
             .map_err(EspError::Msg)
     }
 }

@@ -78,6 +78,7 @@ const PROGRAM_REQUEST_SIZE: usize = 0xc50;
 const REQ_OFF_PROGRAM_HANDLE: usize = 0x00;
 const REQ_OFF_SEQUENCE: usize = 0x08;
 const REQ_OFF_QOS: usize = 0x10;
+const REQ_OFF_PROCEDURE: usize = 0x1c;
 const REQ_OFF_INPUT_COUNT: usize = 0x20;
 const REQ_OFF_SURFACE_IDS: usize = 0x24;
 const REQ_OFF_EXTRA_INPUTS: usize = 0x424;
@@ -150,9 +151,16 @@ fn resolve_surface_ids(surfs: &[*mut c_void], role: &str) -> Result<Vec<u32>, St
 
 fn build_submission_request(
     program_handle: u64,
+    proc: u64,
     input_ids: &[u32],
     output_ids: &[u32],
 ) -> Result<[u8; PROGRAM_REQUEST_SIZE], String> {
+    if proc > u32::MAX as u64 {
+        return Err(format!(
+            "procedure index overflow: {proc} (max {})",
+            u32::MAX
+        ));
+    }
     if input_ids.is_empty() {
         return Err("direct eval needs at least one input surface ID".into());
     }
@@ -183,6 +191,8 @@ fn build_submission_request(
         .copy_from_slice(&program_handle.to_le_bytes());
     req[REQ_OFF_SEQUENCE..REQ_OFF_SEQUENCE + 8].copy_from_slice(&0u64.to_le_bytes());
     req[REQ_OFF_QOS..REQ_OFF_QOS + 4].copy_from_slice(&REQ_QOS_VALUE.to_le_bytes());
+    req[REQ_OFF_PROCEDURE..REQ_OFF_PROCEDURE + 4]
+        .copy_from_slice(&(proc as u32).to_le_bytes());
     let nin = input_ids.len() as u32;
     req[REQ_OFF_INPUT_COUNT..REQ_OFF_INPUT_COUNT + 4].copy_from_slice(&nin.to_le_bytes());
 
@@ -298,13 +308,14 @@ impl DirectClient {
     pub fn eval(
         &self,
         program_handle: u64,
+        proc: u64,
         inputs: &[*mut c_void],
         outputs: &[*mut c_void],
     ) -> Result<(), String> {
         // Resolve and validate every surface before touching the driver.
         let input_ids = resolve_surface_ids(inputs, "input")?;
         let output_ids = resolve_surface_ids(outputs, "output")?;
-        let req = build_submission_request(program_handle, &input_ids, &output_ids)?;
+        let req = build_submission_request(program_handle, proc, &input_ids, &output_ids)?;
 
         let mut wake = 0u32;
         let task = unsafe { mach_task_self_ };
@@ -453,11 +464,14 @@ mod tests {
     #[test]
     fn submission_request_exact_layout_single_input() {
         let ph = 0x0000_0000_0088_b543u64;
-        let req = build_submission_request(ph, &[0x320], &[0x321]).unwrap();
+        let req = build_submission_request(ph, 0, &[0x320], &[0x321]).unwrap();
         assert_eq!(req.len(), 0xc50);
         assert_eq!(u64_at(&req, REQ_OFF_PROGRAM_HANDLE), ph);
         assert_eq!(u64_at(&req, REQ_OFF_SEQUENCE), 0);
         assert_eq!(u32_at(&req, REQ_OFF_QOS), 2);
+        assert_eq!(u32_at(&req, 0x14), 0);
+        assert_eq!(u32_at(&req, 0x18), 0);
+        assert_eq!(u32_at(&req, REQ_OFF_PROCEDURE), 0);
         assert_eq!(u32_at(&req, REQ_OFF_INPUT_COUNT), 1);
         assert_eq!(u32_at(&req, 0x24), 0x320);
         assert_eq!(u32_at(&req, 0x28), 0x321);
@@ -480,7 +494,7 @@ mod tests {
     #[test]
     fn submission_request_packs_ioname_1_input_slot_order() {
         // ioname_r2_reference.hwx: one input "yy", one output "xx@output".
-        let req = build_submission_request(0x88b543, &[1398], &[1399]).unwrap();
+        let req = build_submission_request(0x88b543, 0, &[1398], &[1399]).unwrap();
         assert_eq!(u32_at(&req, REQ_OFF_INPUT_COUNT), 1);
         assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS), 1398);
         assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS + 4), 1399);
@@ -492,7 +506,7 @@ mod tests {
     fn submission_request_packs_add4d64_2_input_slot_order() {
         // Captured from add4d64_skeleton.hwx: inputs x,y -> outputs z.
         let ph = 8_959_299u64; // 0x88b543
-        let req = build_submission_request(ph, &[1398, 1399], &[1400]).unwrap();
+        let req = build_submission_request(ph, 0, &[1398, 1399], &[1400]).unwrap();
         assert_eq!(u32_at(&req, REQ_OFF_INPUT_COUNT), 2);
         assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS), 1398);
         assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS + 4), 1399);
@@ -505,7 +519,7 @@ mod tests {
     #[test]
     fn submission_request_packs_attnv_2_input_slot_order() {
         // attnv_64x64_skeleton.hwx: inputs s,v -> output z.
-        let req = build_submission_request(0x88b600, &[0x600, 0x601], &[0x602]).unwrap();
+        let req = build_submission_request(0x88b600, 0, &[0x600, 0x601], &[0x602]).unwrap();
         assert_eq!(u32_at(&req, REQ_OFF_INPUT_COUNT), 2);
         assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS), 0x600);
         assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS + 4), 0x601);
@@ -524,17 +538,50 @@ mod tests {
         assert!(resolve_surface_ids(&[], "output").is_ok());
         assert!(resolve_surface_ids(&[null, null], "input").is_err());
 
-        assert!(build_submission_request(1, &[], &[2]).is_err());
-        assert!(build_submission_request(1, &[2], &[]).is_err());
-        assert!(build_submission_request(1, &[0], &[2]).is_err());
-        assert!(build_submission_request(1, &[2], &[0]).is_err());
-        assert!(build_submission_request(1, &[2, 0], &[3]).is_err());
-        assert!(build_submission_request(1, &[2], &[3, 0]).is_err());
+        assert!(build_submission_request(1, 0, &[], &[2]).is_err());
+        assert!(build_submission_request(1, 0, &[2], &[]).is_err());
+        assert!(build_submission_request(1, 0, &[0], &[2]).is_err());
+        assert!(build_submission_request(1, 0, &[2], &[0]).is_err());
+        assert!(build_submission_request(1, 0, &[2, 0], &[3]).is_err());
+        assert!(build_submission_request(1, 0, &[2], &[3, 0]).is_err());
 
         let too_many_in = vec![1u32; MAX_SURFACE_IDS];
-        assert!(build_submission_request(1, &too_many_in, &[2]).is_err());
+        assert!(build_submission_request(1, 0, &too_many_in, &[2]).is_err());
         let max_inputs = vec![1u32; MAX_SURFACE_IDS - 1];
-        assert!(build_submission_request(1, &max_inputs, &[2]).is_ok());
+        assert!(build_submission_request(1, 0, &max_inputs, &[2]).is_ok());
+    }
+
+    #[test]
+    fn submission_request_writes_procedure_index_without_shifting_surface_ids() {
+        for proc in [0u64, 1, 2, 0x1234_5678] {
+            let req = build_submission_request(
+                0x88b543,
+                proc,
+                &[1398, 1399],
+                &[1400],
+            )
+            .unwrap();
+            assert_eq!(u32_at(&req, REQ_OFF_PROCEDURE), proc as u32);
+            assert_eq!(u32_at(&req, 0x14), 0);
+            assert_eq!(u32_at(&req, 0x18), 0);
+            assert_eq!(u32_at(&req, REQ_OFF_INPUT_COUNT), 2);
+            assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS), 1398);
+            assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS + 4), 1399);
+            assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS + 8), 1400);
+            assert_eq!(u32_at(&req, REQ_OFF_EXTRA_INPUTS), 1);
+            assert_eq!(u32_at(&req, REQ_OFF_OUTPUT_COUNT), 1);
+            assert_eq!(u32_at(&req, REQ_OFF_TIMEOUT_US), 100_000);
+        }
+
+        // One-input layout: proc=1 sits at +0x1c, IDs stay at +0x24/+0x28.
+        let req = build_submission_request(0x88b543, 1, &[1398], &[1399]).unwrap();
+        assert_eq!(u32_at(&req, REQ_OFF_PROCEDURE), 1);
+        assert_eq!(u32_at(&req, REQ_OFF_INPUT_COUNT), 1);
+        assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS), 1398);
+        assert_eq!(u32_at(&req, REQ_OFF_SURFACE_IDS + 4), 1399);
+
+        let err = build_submission_request(1, u32::MAX as u64 + 1, &[2], &[3]).unwrap_err();
+        assert!(err.contains("procedure index overflow"), "err={err}");
     }
 
     #[test]
