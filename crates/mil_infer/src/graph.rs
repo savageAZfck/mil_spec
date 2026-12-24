@@ -1402,6 +1402,9 @@ impl GraphRuntime {
     pub fn out_desc(&self, i: usize) -> crate::espresso::TensorDesc {
         self.out_descs[i].clone().unwrap_or_default()
     }
+    pub fn ext_desc(&self, name: &str) -> Option<&crate::espresso::TensorDesc> {
+        self.ext_descs.get(name)
+    }
     /// Node index by node/result name (internal intermediates too).
     pub fn node_named(&self, name: &str) -> Option<usize> {
         self.plan.nodes.iter().position(|n| match n {
