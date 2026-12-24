@@ -489,7 +489,7 @@ pub struct EspressoProgram {
     /// `aned`'s program handle.
     pub program_handle: u64,
     /// Direct H1xANELoadBalancer client (pure IOKit/IOSurface submission).
-    direct: Option<crate::ane_direct::DirectClient>,
+    direct: crate::ane_direct::DirectClient,
 }
 
 impl EspressoProgram {
@@ -777,7 +777,8 @@ impl EspressoProgram {
                 num_inputs,
                 num_outputs,
                 program_handle,
-                direct: crate::ane_direct::DirectClient::open(program_handle).ok(),
+                direct: crate::ane_direct::DirectClient::open(program_handle)
+                    .map_err(EspError::Msg)?,
             })
         }
     }
@@ -1619,59 +1620,12 @@ impl EspressoProgram {
     }
 
     fn eval_inner(&self, proc: u64) -> Result<(), EspError> {
-        if let Some(direct) = &self.direct {
-            let ins: Vec<*mut c_void> = self.inputs.iter().map(|s| s.surf).collect();
-            let outs: Vec<*mut c_void> = self.outputs.iter().map(|s| s.surf).collect();
-            return direct
-                .eval(self.program_handle, &ins, &outs)
-                .map_err(EspError::Msg);
-        }
-        unsafe {
-            let in_objs: Vec<Id> = self.inputs.iter().map(|s| s.wrap).collect();
-            let out_objs: Vec<Id> = self.outputs.iter().map(|s| s.wrap).collect();
-            let in_idx: Vec<Id> = (0..self.inputs.len() as u64)
-                .map(|i| self.objc.ns_int(i))
-                .collect();
-            let out_idx: Vec<Id> = (0..self.outputs.len() as u64)
-                .map(|i| self.objc.ns_int(i))
-                .collect();
-            let proc_idx = self.objc.ns_int(proc);
-            let ins = self.objc.ns_arr(&in_objs);
-            let ins_i = self.objc.ns_arr(&in_idx);
-            let outs = self.objc.ns_arr(&out_objs);
-            let outs_i = self.objc.ns_arr(&out_idx);
-            let req = msg!((Id, Id, Id, Id, Id) -> Id)(
-                self.objc.ane_request,
-                selp("requestWithInputs:inputIndices:outputs:outputIndices:procedureIndex:"),
-                ins,
-                ins_i,
-                outs,
-                outs_i,
-                proc_idx,
-            );
-            if req.is_null() {
-                return Err(EspError::Msg("_ANERequest init failed".into()));
-            }
-            let valid = msg!(() -> bool)(req, selp("validate"));
-            if !valid {
-                return Err(EspError::Msg("_ANERequest validate failed".into()));
-            }
-            let opts = self.objc.empty_dict();
-            let mut err: Id = std::ptr::null_mut();
-            let ok = msg!((Id, Id, Id, *mut Id) -> bool)(
-                self.client,
-                selp("evaluateRealTimeWithModel:options:request:error:"),
-                self.model,
-                opts,
-                req,
-                &mut err,
-            );
-            if ok {
-                Ok(())
-            } else {
-                Err(EspError::Msg(format!("evaluate failed: {}", err_desc(err))))
-            }
-        }
+        let _ = proc;
+        let ins: Vec<*mut c_void> = self.inputs.iter().map(|s| s.surf).collect();
+        let outs: Vec<*mut c_void> = self.outputs.iter().map(|s| s.surf).collect();
+        self.direct
+            .eval(self.program_handle, &ins, &outs)
+            .map_err(EspError::Msg)
     }
 }
 

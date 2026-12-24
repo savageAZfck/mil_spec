@@ -113,13 +113,73 @@ fn main() {
     m.eval().expect("eval");
     let d = m.output_descs[0].clone();
     let out = m.output(0);
-    let vals: Vec<f32> = (0..d.k.min(8))
-        .map(|k| {
-            f32_of(u16::from_le_bytes([
-                out[d.offset(0, 0, k, 0, 0)],
-                out[d.offset(0, 0, k, 0, 0) + 1],
-            ]))
-        })
-        .collect();
+    let all: Vec<f32> = if d.k <= 1 && d.w > 1 {
+        (0..d.w)
+            .map(|w| {
+                let o = d.offset(0, 0, 0, 0, w);
+                f32_of(u16::from_le_bytes([out[o], out[o + 1]]))
+            })
+            .collect()
+    } else {
+        (0..d.k)
+            .map(|c| {
+                let o = d.offset(0, 0, c, 0, 0);
+                f32_of(u16::from_le_bytes([out[o], out[o + 1]]))
+            })
+            .collect()
+    };
+    let vals: Vec<f32> = all.iter().copied().take(8).collect();
     println!("out[0..8] = {vals:?}");
+
+    let fname = Path::new(&macho)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("");
+    let check = |label: &str, actual: &[f32], expected: &[f32]| {
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "{label}: element count mismatch (actual={}, expected={})",
+            actual.len(),
+            expected.len()
+        );
+        let mut max_delta = 0.0f32;
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            let delta = (a - e).abs();
+            assert!(
+                delta <= 1e-6,
+                "{label}: element {i} mismatch: actual={a} expected={e} delta={delta}"
+            );
+            if delta > max_delta {
+                max_delta = delta;
+            }
+        }
+        println!(
+            "{label} baseline parity: PASS ({} elements, max abs delta = {max_delta:.9e})",
+            actual.len()
+        );
+    };
+
+    if fname.contains("ioname_r2_reference") {
+        let expected = [
+            0.0010681152f32,
+            0.003189087,
+            0.0052948,
+            0.007369995,
+            0.0093688965,
+            0.011489868,
+            0.013595581,
+            0.015670776,
+        ];
+        assert!(all.len() >= expected.len());
+        check("ioname_r2_reference.hwx", &all[..expected.len()], &expected);
+    } else if fname.contains("add4d64_skeleton") {
+        let expected = [1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0];
+        assert!(all.len() >= expected.len());
+        check("add4d64_skeleton.hwx", &all[..expected.len()], &expected);
+    } else if fname.contains("attnv_64x64_skeleton") {
+        let expected = vec![0.0f32; 64];
+        assert_eq!(all.len(), 64, "attnv_64x64_skeleton.hwx: expected 64 output elements");
+        check("attnv_64x64_skeleton.hwx", &all, &expected);
+    }
 }
