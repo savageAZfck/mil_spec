@@ -42,6 +42,7 @@ pub mod e5rt;
 /// `loadModel`/`evaluateRealTimeWithModel` over IOSurface buffers.
 /// This is the path that runs our own `anec`-compiled ANE Mach-O.
 pub mod espresso;
+pub mod ane_direct;
 pub use espresso::EspressoProgram;
 
 /// Chained multi-shard decode on the ANE — layer shards ping-pong

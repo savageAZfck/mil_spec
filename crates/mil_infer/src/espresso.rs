@@ -488,6 +488,8 @@ pub struct EspressoProgram {
     pub num_outputs: u64,
     /// `aned`'s program handle.
     pub program_handle: u64,
+    /// Direct H1xANELoadBalancer client (pure IOKit/IOSurface submission).
+    direct: Option<crate::ane_direct::DirectClient>,
 }
 
 impl EspressoProgram {
@@ -634,7 +636,19 @@ impl EspressoProgram {
                 ];
                 let mut vals: Vec<Id> = vec![
                     objc.ns_string("kANEFModelPreCompiled"),
-                    objc.ns_int(0x7f),
+                    objc.ns_int(
+                        std::env::var("ESP_PERF_MASK")
+                            .ok()
+                            .and_then(|v| {
+                                let v = v.trim();
+                                if let Some(h) = v.strip_prefix("0x") {
+                                    u64::from_str_radix(h, 16).ok()
+                                } else {
+                                    v.parse().ok()
+                                }
+                            })
+                            .unwrap_or(0x7f),
+                    ),
                     objc.ns_int(1),
                 ];
                 for (k, v) in extra {
@@ -763,6 +777,7 @@ impl EspressoProgram {
                 num_inputs,
                 num_outputs,
                 program_handle,
+                direct: crate::ane_direct::DirectClient::open(program_handle).ok(),
             })
         }
     }
@@ -1604,6 +1619,13 @@ impl EspressoProgram {
     }
 
     fn eval_inner(&self, proc: u64) -> Result<(), EspError> {
+        if let Some(direct) = &self.direct {
+            let ins: Vec<*mut c_void> = self.inputs.iter().map(|s| s.surf).collect();
+            let outs: Vec<*mut c_void> = self.outputs.iter().map(|s| s.surf).collect();
+            return direct
+                .eval(self.program_handle, &ins, &outs)
+                .map_err(EspError::Msg);
+        }
         unsafe {
             let in_objs: Vec<Id> = self.inputs.iter().map(|s| s.wrap).collect();
             let out_objs: Vec<Id> = self.outputs.iter().map(|s| s.wrap).collect();
@@ -1714,6 +1736,16 @@ impl Drop for EspressoProgram {
             let opts = self.objc.empty_dict();
             let mut err: Id = std::ptr::null_mut();
             let f = msg!((Id, Id, u64, *mut Id) -> bool);
+            // aned keeps a patched copy of every precompiled program
+            // keyed by source path, in a SIP-locked cache that nothing
+            // reclaims — fresh emit dirs leak the full program size per
+            // load. Purge on drop; `ESP_KEEP_CACHE=1` opts out.
+            // Purge BEFORE unload: after unloadModel: the model ref is
+            // gone and purgeCompiledModel: is a no-op (measured ~480MiB
+            // leaked per GraphRuntime session with unload-first order).
+            if std::env::var_os("ESP_KEEP_CACHE").is_none() {
+                msg!((Id) -> ())(self.client, selp("purgeCompiledModel:"), self.model);
+            }
             let _ = f(
                 self.client,
                 selp("unloadModel:options:qos:error:"),
@@ -1722,13 +1754,6 @@ impl Drop for EspressoProgram {
                 0,
                 &mut err,
             );
-            // aned keeps a patched copy of every precompiled program
-            // keyed by source path, in a SIP-locked cache that nothing
-            // reclaims — fresh emit dirs leak the full program size per
-            // load. Purge on drop; `ESP_KEEP_CACHE=1` opts out.
-            if std::env::var_os("ESP_KEEP_CACHE").is_none() {
-                msg!((Id) -> ())(self.client, selp("purgeCompiledModel:"), self.model);
-            }
         }
         for s in self.inputs.iter().chain(self.outputs.iter()) {
             if s.owned {
